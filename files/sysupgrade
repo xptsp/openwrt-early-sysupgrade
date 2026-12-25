@@ -1,0 +1,52 @@
+#!/bin/sh
+
+REAL_SYSUPGRADE="/sbin/sysupgrade"
+STAGE_DIR="/overlay/.early-sysupgrade"
+STAGED_IMG="$STAGE_DIR/sysupgrade.img"
+STAGED_ARGS="$STAGE_DIR/args"
+
+# Pass through non-flashing operations directly to the real binary
+for arg in "$@"; do
+	case "$arg" in
+		-h|--help|-l|--list-backup|-b|--create-backup|-r|--restore-backup|-T|--test)
+			exec "$REAL_SYSUPGRADE" "$@"
+			;;
+	esac
+done
+
+# Extract the image file path (the last positional argument) and collect flags
+IMG_PATH=""
+FLAGS=""
+for arg in "$@"; do
+	case "$arg" in
+		-*)
+			FLAGS="$FLAGS $arg"
+			;;
+		*)
+			IMG_PATH="$arg"
+			;;
+	esac
+done
+
+# If no valid image file was provided, let the real sysupgrade handle error output
+if [ -z "$IMG_PATH" ] || [ ! -f "$IMG_PATH" ]; then
+	exec "$REAL_SYSUPGRADE" "$@"
+fi
+
+echo "early-sysupgrade: Validating image before staging..."
+"$REAL_SYSUPGRADE" -T "$IMG_PATH" || exit 1
+
+echo "early-sysupgrade: Staging image and flags in $STAGE_DIR..."
+mkdir -p "$STAGE_DIR"
+cp "$IMG_PATH" "$STAGED_IMG" || {
+	echo "early-sysupgrade: Failed to copy image to $STAGE_DIR" >&2
+	rm -rf "$STAGE_DIR"
+	exit 1
+}
+
+# Save flags so preinit runs with the exact options requested (e.g., -n, -F, -k)
+printf "%s\n" "$FLAGS" > "$STAGED_ARGS"
+sync
+
+echo "early-sysupgrade: Image staged. Rebooting to flash in preinit..."
+reboot
