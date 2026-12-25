@@ -1,0 +1,56 @@
+#!/bin/sh
+
+REAL_SYSUPGRADE="/sbin/sysupgrade.real"
+STAGE_DIR="/overlay/.early-sysupgrade"
+STAGED_IMG="$STAGE_DIR/sysupgrade.img"
+STAGED_ARGS="$STAGE_DIR/args"
+STAGED_BACKUP="$STAGE_DIR/backup.tgz"
+
+for arg in "$@"; do
+	case "$arg" in
+		-h|--help|-l|--list-backup|-b|--create-backup|-r|--restore-backup|-T|--test)
+			exec "$REAL_SYSUPGRADE" "$@"
+			;;
+	esac
+done
+
+IMG_PATH=""
+BACKUP_PATH=""
+FLAGS=""
+EXPECT_BACKUP=0
+
+for arg in "$@"; do
+	if [ "$EXPECT_BACKUP" -eq 1 ]; then
+		BACKUP_PATH="$arg"
+		EXPECT_BACKUP=0
+		continue
+	fi
+	case "$arg" in
+		-f) EXPECT_BACKUP=1 ;;
+		-*) FLAGS="$FLAGS $arg" ;;
+		*) IMG_PATH="$arg" ;;
+	esac
+done
+
+if [ -z "$IMG_PATH" ] || [ ! -f "$IMG_PATH" ]; then
+	exec "$REAL_SYSUPGRADE" "$@"
+fi
+
+"$REAL_SYSUPGRADE" -T "$IMG_PATH" >/dev/null 2>&1 || exec "$REAL_SYSUPGRADE" -T "$IMG_PATH"
+
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
+
+cp "$IMG_PATH" "$STAGED_IMG" || { rm -rf "$STAGE_DIR"; exit 1; }
+
+if [ -n "$BACKUP_PATH" ] && [ -f "$BACKUP_PATH" ]; then
+	cp "$BACKUP_PATH" "$STAGED_BACKUP" || { rm -rf "$STAGE_DIR"; exit 1; }
+	FLAGS="$FLAGS -f /tmp/early-sysupgrade-backup.tgz"
+fi
+
+printf "%s\n" "$FLAGS" > "$STAGED_ARGS"
+sync
+
+echo "early-sysupgrade: Image staged. Rebooting to flash in preinit..."
+(sleep 2; reboot) >/dev/null 2>&1 &
+exit 0

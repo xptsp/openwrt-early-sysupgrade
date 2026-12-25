@@ -1,56 +1,59 @@
 # early-sysupgrade
 
-An OpenWrt package that stages a firmware image on `/overlay`, reboots, and invokes the standard sysupgrade process during preinit, before normal init scripts start.
+An OpenWrt package for tackling difficult firmware upgrades by flashing during preinit, before normal init scripts start.
 
 ## How it works
 
-1. The wrapper at `/usr/sbin/sysupgrade` validates the image using `/sbin/sysupgrade -T`.
-2. It copies the image and command-line flags to `/overlay/.early-sysupgrade`, syncs storage, and reboots.
-3. The preinit hook copies the staged image to `/tmp/sysupgrade.img`, removes the staging directory, and validates the RAM copy.
-4. If validation succeeds, the hook calls `/sbin/sysupgrade -v` with the saved flags and image.
+1. The wrapper at `/sbin/sysupgrade` validates the image with `/sbin/sysupgrade.real -T`.
+2. It stages the image, flags, and any backup supplied with `-f` in `/overlay/.early-sysupgrade`, syncs storage, and schedules a reboot.
+3. During preinit, the hook copies the image and optional backup to `/tmp`, removes the staging directory, and validates the RAM copy.
+4. If validation succeeds, the hook runs `/sbin/sysupgrade.real -v` with the saved flags and image. A staged backup is passed with `-f`.
 
-Help, backup, restore, and test operations are passed directly to the standard sysupgrade command.
+Help, backup creation, listing, restore, and test operations pass directly to the original sysupgrade. The wrapper can also intercept LuCI upgrades that invoke `/sbin/sysupgrade`.
 
 ## Build and install
 
-Place this repository in an OpenWrt build tree under `package/early-sysupgrade`, then select `Utilities → early-sysupgrade` in `make menuconfig` and build the firmware. To build the package alone from the OpenWrt tree, run
+Place this repository in an OpenWrt build tree under `package/early-sysupgrade`. Select `Utilities → early-sysupgrade` in `make menuconfig` and build the firmware, or compile the package alone from the build tree.
 
 ```sh
 make package/early-sysupgrade/compile V=s
 ```
 
-Install the resulting package using the package manager for your OpenWrt release, or include it in the firmware image. Ensure `/sbin/sysupgrade` remains available and that the `sysupgrade` command you invoke resolves to the wrapper. Check with
+Install the resulting package using the package manager for your OpenWrt release. The package installs a UCI defaults script that moves the original `/sbin/sysupgrade` to `/sbin/sysupgrade.real` and replaces it with a symlink to the wrapper. When included in firmware, the defaults script runs during first-boot configuration.
+
+The diversion only runs if `/sbin/sysupgrade` is a regular file and not a symlink. Check that it is active before upgrading.
 
 ```sh
-command -v sysupgrade
-ls -l /usr/sbin/sysupgrade /sbin/sysupgrade
+ls -l /sbin/sysupgrade /sbin/sysupgrade.real /usr/libexec/early-sysupgrade-wrapper
 ```
 
-If command lookup selects the standard command, invoke `/usr/sbin/sysupgrade` explicitly to use staging.
+The repository also includes `files/install-early-sysupgrade` as a standalone root installer. It writes the hook and wrapper directly to their system paths and performs the same diversion. It is not installed by the package Makefile. Review it before running it on a router.
 
 ## Usage
 
-On the router, with a compatible firmware image already present:
+With a compatible firmware image already on the router:
 
 ```sh
-# Test the image without rebooting
-/usr/sbin/sysupgrade -T /tmp/firmware.bin
+# Test without rebooting
+/sbin/sysupgrade -T /tmp/firmware.bin
 
 # Stage the image and reboot to flash it
-/usr/sbin/sysupgrade /tmp/firmware.bin
+/sbin/sysupgrade /tmp/firmware.bin
 ```
 
-Options such as `-n` can be supplied to the wrapper and are saved for the preinit invocation. The wrapper collects arguments beginning with `-` as flags and treats the last other argument as the image path. Options that take separate values are therefore not reliably supported.
+Simple flags such as `-n` are saved for the preinit invocation. To supply a configuration backup, use `-f /path/to/backup.tgz`. The wrapper handles a separate argument for `-f`; other options that take values may be misinterpreted because the last non-flag argument is treated as the image path.
 
 ## Requirements and precautions
 
-- The device must have a writable, persistent `/overlay` accessible when the preinit hook runs, with enough free space for the image.
-- RAM must accommodate the image in `/tmp` during preinit.
-- The firmware and device must support standard OpenWrt sysupgrade. Flashing can erase data or render a device unbootable. Back up configuration and verify the image and recovery procedure first.
-- The hook removes staged files before the second validation to avoid repeated boot attempts. If copying fails, the staged files remain for a subsequent boot. If validation fails after copying, the hook removes the RAM image and returns without flashing.
+- The device needs persistent writable `/overlay` storage that is accessible during preinit, with enough space for the image and optional backup.
+- RAM must hold the staged image and optional backup in `/tmp` during preinit. The original sysupgrade executable must also be accessible at `/sbin/sysupgrade.real` at that point.
+- Flashing can erase data or render a device unbootable. Verify device compatibility, back up configuration, and prepare a recovery method before testing.
+- The hook removes the staging directory before the second validation to reduce repeated boot attempts. A copy failure leaves the staged files in place for a subsequent boot. A validation failure removes the RAM copies and returns without flashing.
 
 ## Files
 
 - `Makefile` defines the OpenWrt package and installation paths.
-- `files/sysupgrade` implements the staging wrapper.
+- `files/99-early-sysupgrade` diverts the standard sysupgrade command through UCI defaults.
+- `files/early-sysupgrade-wrapper` validates and stages upgrades.
 - `files/85_early_sysupgrade` registers the preinit hook.
+- `files/install-early-sysupgrade` provides a standalone installer.

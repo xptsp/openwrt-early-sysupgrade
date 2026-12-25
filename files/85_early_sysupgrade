@@ -4,33 +4,35 @@ do_early_sysupgrade() {
 	local STAGE_DIR="/overlay/.early-sysupgrade"
 	local STAGED_IMG="$STAGE_DIR/sysupgrade.img"
 	local STAGED_ARGS="$STAGE_DIR/args"
+	local STAGED_BACKUP="$STAGE_DIR/backup.tgz"
 	local RAM_IMG="/tmp/sysupgrade.img"
+	local RAM_BACKUP="/tmp/early-sysupgrade-backup.tgz"
 	local FLAGS=""
 
 	if [ -f "$STAGED_IMG" ]; then
 		echo "early-sysupgrade: Found staged image in $STAGE_DIR" > /dev/kmsg
-
 		[ -f "$STAGED_ARGS" ] && FLAGS=$(cat "$STAGED_ARGS")
 
-		cp "$STAGED_IMG" "$RAM_IMG" || {
-			echo "early-sysupgrade: Failed to copy image to RAM, aborting." > /dev/kmsg
-			return 1
-		}
+		cp "$STAGED_IMG" "$RAM_IMG" || return 1
 
-		# Clean up staging directory on overlay before flashing to prevent boot loops
+		if [ -f "$STAGED_BACKUP" ]; then
+			cp "$STAGED_BACKUP" "$RAM_BACKUP" || {
+				rm -f "$RAM_IMG"
+				return 1
+			}
+		fi
+
 		rm -rf "$STAGE_DIR"
 		sync
 
-		# Re-validate in RAM before flashing
-		if ! /sbin/sysupgrade -T "$RAM_IMG" >/dev/null 2>&1; then
+		if ! /sbin/sysupgrade.real -T "$RAM_IMG" >/dev/null 2>&1; then
 			echo "early-sysupgrade: Validation failed in preinit! Aborting." > /dev/kmsg
-			rm -f "$RAM_IMG"
+			rm -f "$RAM_IMG" "$RAM_BACKUP"
 			return 1
 		fi
 
-		echo "early-sysupgrade: Launching /sbin/sysupgrade $FLAGS $RAM_IMG" > /dev/kmsg
-		# Unquoted $FLAGS allows multiple space-separated flags (e.g. -v -n) to expand
-		/sbin/sysupgrade -v $FLAGS "$RAM_IMG"
+		echo "early-sysupgrade: Flashing $RAM_IMG with flags: $FLAGS" > /dev/kmsg
+		/sbin/sysupgrade.real -v $FLAGS "$RAM_IMG"
 	fi
 }
 

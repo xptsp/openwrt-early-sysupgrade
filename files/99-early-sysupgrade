@@ -1,0 +1,8 @@
+#!/bin/sh
+
+if [ -f /sbin/sysupgrade ] && [ ! -L /sbin/sysupgrade ]; then
+	mv /sbin/sysupgrade /sbin/sysupgrade.real
+	ln -sf /usr/libexec/early-sysupgrade-wrapper /sbin/sysupgrade
+fi
+
+exit 0

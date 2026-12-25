@@ -1,0 +1,116 @@
+#!/bin/sh
+
+# 1. Create the preinit hook
+mkdir -p /lib/preinit
+cat << 'EOF' > /lib/preinit/85_early_sysupgrade
+#!/bin/sh
+
+do_early_sysupgrade() {
+	local STAGE_DIR="/overlay/.early-sysupgrade"
+	local STAGED_IMG="$STAGE_DIR/sysupgrade.img"
+	local STAGED_ARGS="$STAGE_DIR/args"
+	local STAGED_BACKUP="$STAGE_DIR/backup.tgz"
+	local RAM_IMG="/tmp/sysupgrade.img"
+	local RAM_BACKUP="/tmp/early-sysupgrade-backup.tgz"
+	local FLAGS=""
+
+	if [ -f "$STAGED_IMG" ]; then
+		echo "early-sysupgrade: Found staged image in $STAGE_DIR" > /dev/kmsg
+		[ -f "$STAGED_ARGS" ] && FLAGS=$(cat "$STAGED_ARGS")
+
+		cp "$STAGED_IMG" "$RAM_IMG" || return 1
+
+		if [ -f "$STAGED_BACKUP" ]; then
+			cp "$STAGED_BACKUP" "$RAM_BACKUP" || {
+				rm -f "$RAM_IMG"
+				return 1
+			}
+		fi
+
+		rm -rf "$STAGE_DIR"
+		sync
+
+		if ! /sbin/sysupgrade.real -T "$RAM_IMG" >/dev/null 2>&1; then
+			echo "early-sysupgrade: Validation failed in preinit! Aborting." > /dev/kmsg
+			rm -f "$RAM_IMG" "$RAM_BACKUP"
+			return 1
+		fi
+
+		echo "early-sysupgrade: Flashing $RAM_IMG with flags: $FLAGS" > /dev/kmsg
+		/sbin/sysupgrade.real -v $FLAGS "$RAM_IMG"
+	fi
+}
+
+boot_hook_add preinit_main do_early_sysupgrade
+EOF
+chmod +x /lib/preinit/85_early_sysupgrade
+
+# 2. Create the sysupgrade wrapper
+mkdir -p /usr/libexec
+cat << 'EOF' > /usr/libexec/early-sysupgrade-wrapper
+#!/bin/sh
+
+REAL_SYSUPGRADE="/sbin/sysupgrade.real"
+STAGE_DIR="/overlay/.early-sysupgrade"
+STAGED_IMG="$STAGE_DIR/sysupgrade.img"
+STAGED_ARGS="$STAGE_DIR/args"
+STAGED_BACKUP="$STAGE_DIR/backup.tgz"
+
+for arg in "$@"; do
+	case "$arg" in
+		-h|--help|-l|--list-backup|-b|--create-backup|-r|--restore-backup|-T|--test)
+			exec "$REAL_SYSUPGRADE" "$@"
+			;;
+	esac
+done
+
+IMG_PATH=""
+BACKUP_PATH=""
+FLAGS=""
+EXPECT_BACKUP=0
+
+for arg in "$@"; do
+	if [ "$EXPECT_BACKUP" -eq 1 ]; then
+		BACKUP_PATH="$arg"
+		EXPECT_BACKUP=0
+		continue
+	fi
+	case "$arg" in
+		-f) EXPECT_BACKUP=1 ;;
+		-*) FLAGS="$FLAGS $arg" ;;
+		*) IMG_PATH="$arg" ;;
+	esac
+done
+
+if [ -z "$IMG_PATH" ] || [ ! -f "$IMG_PATH" ]; then
+	exec "$REAL_SYSUPGRADE" "$@"
+fi
+
+"$REAL_SYSUPGRADE" -T "$IMG_PATH" >/dev/null 2>&1 || exec "$REAL_SYSUPGRADE" -T "$IMG_PATH"
+
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
+
+cp "$IMG_PATH" "$STAGED_IMG" || { rm -rf "$STAGE_DIR"; exit 1; }
+
+if [ -n "$BACKUP_PATH" ] && [ -f "$BACKUP_PATH" ]; then
+	cp "$BACKUP_PATH" "$STAGED_BACKUP" || { rm -rf "$STAGE_DIR"; exit 1; }
+	FLAGS="$FLAGS -f /tmp/early-sysupgrade-backup.tgz"
+fi
+
+printf "%s\n" "$FLAGS" > "$STAGED_ARGS"
+sync
+
+echo "early-sysupgrade: Image staged. Rebooting to flash in preinit..."
+(sleep 2; reboot) >/dev/null 2>&1 &
+exit 0
+EOF
+chmod +x /usr/libexec/early-sysupgrade-wrapper
+
+# 3. Divert /sbin/sysupgrade
+if [ -f /sbin/sysupgrade ] && [ ! -L /sbin/sysupgrade ]; then
+	mv /sbin/sysupgrade /sbin/sysupgrade.real
+	ln -sf /usr/libexec/early-sysupgrade-wrapper /sbin/sysupgrade
+fi
+
+echo "Done! early-sysupgrade is installed and active."
